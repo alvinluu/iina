@@ -130,12 +130,15 @@ class OSCFloatingView: TranslucentView {
     ]
     NSLayoutConstraint.activate(embeddedConstraints)
     isEmbedded = true
+    // In the panel there's nothing of its own window to blur, so blur what's behind the panel instead.
+    (container as? NSVisualEffectView)?.blendingMode = .behindWindow
   }
 
   func restoreToMainWindow() {
     NSLayoutConstraint.deactivate(embeddedConstraints)
     embeddedConstraints = []
     isEmbedded = false
+    (container as? NSVisualEffectView)?.blendingMode = .withinWindow
     removeFromSuperview()
     guard let contentView = mainWindow.window?.contentView else { return }
     contentView.addSubview(self, positioned: .below, relativeTo: mainWindow.osdView)

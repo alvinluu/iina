@@ -901,6 +901,7 @@ struct Preference {
     case trashAfterFinish
     case deleteAndNext
     case sameOrientation
+    case translucent
 
     var description: String {
       switch self {
@@ -916,6 +917,7 @@ struct Preference {
       case .trashAfterFinish: "trashAfterFinish"
       case .deleteAndNext: "deleteAndNext"
       case .sameOrientation: "sameOrientation"
+      case .translucent: "translucent"
       }
     }
 
@@ -938,6 +940,7 @@ struct Preference {
       case .trashAfterFinish: return makeSymbol(["trash", "trash.fill"])
       case .deleteAndNext: return makeSymbol(["forward.end.alt", "forward.end"])
       case .sameOrientation: return makeSymbol(["rectangle.portrait.on.rectangle.portrait", "rectangle.portrait"])
+      case .translucent: return makeSymbol(["drop"])
       }
     }
 
@@ -951,6 +954,7 @@ struct Preference {
       case .liveText: return makeSymbol(["viewfinder.circle.fill"])
       case .trashAfterFinish: return makeSymbol(["trash.fill"], size: 15)
       case .sameOrientation: return makeSymbol(["rectangle.portrait.on.rectangle.portrait.fill", "rectangle.portrait.fill"])
+      case .translucent: return makeSymbol(["drop.fill"])
       default: return nil
       }
     }
@@ -970,6 +974,7 @@ struct Preference {
       case .trashAfterFinish: key = "trash_after_finish"
       case .deleteAndNext: key = "delete_and_next"
       case .sameOrientation: key = "same_orientation"
+      case .translucent: key = "translucent"
       }
       return NSLocalizedString("osc_toolbar.\(key)", comment: key)
     }
@@ -977,7 +982,7 @@ struct Preference {
     /// Buttons that switch a setting on or off, shown with an on/off underline in the OSC.
     var isToggle: Bool {
       switch self {
-      case .liveText, .trashAfterFinish, .sameOrientation: true
+      case .liveText, .trashAfterFinish, .sameOrientation, .translucent: true
       default: false
       }
     }

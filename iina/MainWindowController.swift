@@ -371,7 +371,7 @@ class MainWindowController: PlayerWindowController {
       }
     case PK.enableLiveText.rawValue:
       if #available(macOS 13, *), let newValue = change[.newKey] as? Bool {
-        let buttons = oscToolbarView.subviews as! [NSButton]
+        let buttons = oscToolbarView.subviews.compactMap { $0 as? NSButton }
         if let btn = buttons.first(where: { $0.tag == Preference.ToolBarButton.liveText.rawValue }) {
           btn.image = newValue ? Preference.ToolBarButton.liveText.alternateImage() : Preference.ToolBarButton.liveText.image()
           (btn as? OSCToggleToolbarButton)?.isOn = newValue
@@ -384,7 +384,7 @@ class MainWindowController: PlayerWindowController {
       }
     case PK.favorSameOrientation.rawValue:
       if let newValue = change[.newKey] as? Bool {
-        let buttons = oscToolbarView.subviews as! [NSButton]
+        let buttons = oscToolbarView.subviews.compactMap { $0 as? NSButton }
         if let btn = buttons.first(where: { $0.tag == Preference.ToolBarButton.sameOrientation.rawValue }) {
           btn.image = newValue ? Preference.ToolBarButton.sameOrientation.alternateImage() : Preference.ToolBarButton.sameOrientation.image()
           (btn as? OSCToggleToolbarButton)?.isOn = newValue
@@ -395,7 +395,7 @@ class MainWindowController: PlayerWindowController {
       }
     case PK.trashAfterPlaybackFinished.rawValue:
       if let newValue = change[.newKey] as? Bool {
-        let buttons = oscToolbarView.subviews as! [NSButton]
+        let buttons = oscToolbarView.subviews.compactMap { $0 as? NSButton }
         if let btn = buttons.first(where: { $0.tag == Preference.ToolBarButton.trashAfterFinish.rawValue }) {
           btn.image = newValue ? Preference.ToolBarButton.trashAfterFinish.alternateImage() : Preference.ToolBarButton.trashAfterFinish.image()
           (btn as? OSCToggleToolbarButton)?.isOn = newValue
@@ -999,11 +999,15 @@ class MainWindowController: PlayerWindowController {
       if buttonType == .sameOrientation && Preference.bool(for: .favorSameOrientation) {
         button.image = Preference.ToolBarButton.sameOrientation.alternateImage()
       }
+      if buttonType == .translucent && isTranslucentMode {
+        button.image = Preference.ToolBarButton.translucent.alternateImage()
+      }
       if let toggle = button as? OSCToggleToolbarButton {
         switch buttonType {
         case .liveText: toggle.isOn = liveTextEnabled
         case .trashAfterFinish: toggle.isOn = trashAfterFinishEnabled
         case .sameOrientation: toggle.isOn = Preference.bool(for: .favorSameOrientation)
+        case .translucent: toggle.isOn = isTranslucentMode
         default: break
         }
       }
@@ -1011,9 +1015,18 @@ class MainWindowController: PlayerWindowController {
       // is usually inactive, so a nil-targeted action would find no responder and be dropped.
       button.target = self
       button.action = #selector(self.toolBarButtonAction(_:))
-      oscToolbarView.addView(button, in: .trailing)
+      if buttonType == .translucent {
+        // Its own group, apart from the other buttons, with the opacity slider to its left.
+        oscOpacitySlider.doubleValue = translucentOpacity
+        oscToolbarView.addView(oscOpacitySlider, in: .leading)
+        oscToolbarView.addView(button, in: .leading)
+      } else {
+        oscToolbarView.addView(button, in: .trailing)
+      }
     }
-    oscToolbarWidthConstraint.constant = CGFloat(effectiveButtons.count) * Preference.ToolBarButton.frameSize
+    let opacityGroupWidth = effectiveButtons.contains(.translucent) ?
+      MainWindowController.oscOpacitySliderWidth + MainWindowController.oscOpacityGroupGap : 0
+    oscToolbarWidthConstraint.constant = CGFloat(effectiveButtons.count) * Preference.ToolBarButton.frameSize + opacityGroupWidth
     oscToolbarView.needsLayout = true
 
 //    let menuButton = NSButton()
@@ -1028,7 +1041,7 @@ class MainWindowController: PlayerWindowController {
   @objc
   private func updateOSCToolbarButtons(_ notification: Notification) {
     func highlight(_ button: Preference.ToolBarButton, _ isHighlighted: Bool) {
-      let buttons = oscToolbarView.subviews as! [NSButton]
+      let buttons = oscToolbarView.subviews.compactMap { $0 as? NSButton }
       let currentButton = buttons.first(where: { $0.tag == button.rawValue })
       currentButton?.image = isHighlighted ? button.alternateImage() : button.image()
     }
@@ -3216,6 +3229,23 @@ class MainWindowController: PlayerWindowController {
   private var translucentPanel: TranslucentControlPanel?
   /// Keeps the panel's progress ring moving: `syncUITimer` stops while the OSC is hidden.
   private var translucentProgressTimer: Timer?
+  private static let oscOpacitySliderWidth: CGFloat = 70
+  /// Space between the translucent toggle and the rest of the toolbar buttons.
+  private static let oscOpacityGroupGap: CGFloat = 16
+  /// Translucent window opacity, shown left of the translucent toggle in the OSC toolbar.
+  private lazy var oscOpacitySlider: NSSlider = {
+    let slider = NSSlider(value: translucentOpacity, minValue: MainWindowController.minTranslucentOpacity, maxValue: 1,
+                          target: self, action: #selector(opacitySliderChanged(_:)))
+    slider.controlSize = .small
+    slider.isContinuous = true
+    slider.toolTip = "Translucent window opacity"
+    slider.translatesAutoresizingMaskIntoConstraints = false
+    slider.widthAnchor.constraint(equalToConstant: MainWindowController.oscOpacitySliderWidth).isActive = true
+    return slider
+  }()
+  private var translucentOpacity: Double {
+    min(1, max(MainWindowController.minTranslucentOpacity, Double(Preference.float(for: .translucentWindowOpacity))))
+  }
 
   // KNOWN ISSUE (unfixed, believed to be an AppKit bug, not ours): after this window has entered
   // and exited full screen at least once (native `toggleFullScreen` or our own "legacy" full
@@ -3660,6 +3690,8 @@ class MainWindowController: PlayerWindowController {
       Preference.set(!Preference.bool(for: .trashAfterPlaybackFinished), for: .trashAfterPlaybackFinished)
     case .sameOrientation:
       Preference.set(!Preference.bool(for: .favorSameOrientation), for: .favorSameOrientation)
+    case .translucent:
+      toggleTranslucentMode()
     case .deleteAndNext:
       guard let window else {
         log("Delete and next: no window")
@@ -3943,13 +3975,12 @@ extension MainWindowController {
     setTranslucentMode(!isTranslucentMode)
   }
 
+  /// Saves the opacity for translucent mode, and applies it now if translucent mode is on.
   @objc func opacitySliderChanged(_ sender: NSSlider) {
-    guard isTranslucentMode else { return }
     let opacity = min(1, max(MainWindowController.minTranslucentOpacity, sender.doubleValue))
     Preference.set(Float(opacity), for: .translucentWindowOpacity)
+    guard isTranslucentMode else { return }
     window?.alphaValue = CGFloat(opacity)
-    titleBarView?.updateTranslucency(isOn: true)
-    translucentPanel?.sync(opacity: opacity, isOn: true)
   }
 
   /// While on, the whole window is translucent and ignores the mouse, so clicks go to whatever is
@@ -3975,7 +4006,6 @@ extension MainWindowController {
       window.ignoresMouseEvents = true
       let panel = translucentPanel ?? TranslucentControlPanel(controller: self)
       translucentPanel = panel
-      panel.sync(opacity: opacity, isOn: true)
       window.addChildWindow(panel, ordered: .above)
       repositionTranslucentPanel()
       panel.orderFront(nil)
@@ -4004,6 +4034,10 @@ extension MainWindowController {
       translucentPanel = nil
     }
     titleBarView?.updateTranslucency(isOn: on)
+    if let btn = oscToolbarView.subviews.first(where: { $0.tag == Preference.ToolBarButton.translucent.rawValue }) as? NSButton {
+      btn.image = on ? Preference.ToolBarButton.translucent.alternateImage() : Preference.ToolBarButton.translucent.image()
+      (btn as? OSCToggleToolbarButton)?.isOn = on
+    }
     // The OSC is hidden while translucent (the window can't be clicked through to use it anyway).
     fadeableViews.update()
   }
@@ -4019,8 +4053,8 @@ extension MainWindowController {
       fadeableWindowButtons.forEach { $0.alphaValue = 1 }
     }
     if oscPosition == .floating, let panel = translucentPanel {
-      // Expand the panel into the full floating OSC (the mini strip stays put in its empty top
-      // center); collapse back to the mini panel when the pointer leaves.
+      // Replace the round button with the full floating OSC, exactly as it looks in the window;
+      // collapse back to the round button when the pointer leaves.
       if hovered {
         oscFloatingView.alphaValue = 1
         panel.expand(osc: oscFloatingView)
@@ -4046,7 +4080,7 @@ extension MainWindowController {
     // Just below the title bar, so the title bar shown while hovering the panel isn't covered by it.
     let titleBarHeight = titleBarView?.frame.height ?? 0
     var origin = NSPoint(x: window.frame.midX - size.width / 2,
-                         y: window.frame.maxY - titleBarHeight - size.height - 4 + (panel.isExpanded ? TranslucentControlPanel.oscRise : 0))
+                         y: window.frame.maxY - titleBarHeight - size.height - 4)
     // Never let the panel leave the screen: it's the only way to turn click-through mode off, so
     // if the window is dragged partly off-screen, is narrower than the panel, or its screen goes
     // away, keep the panel inside the visible area of the screen the window mostly occupies.
@@ -4061,10 +4095,9 @@ extension MainWindowController {
   }
 }
 
-/// Small always-clickable control strip (toggle + opacity slider) shown over the titlebar while
-/// the main window is in translucent click-through mode.
+/// Small always-clickable round button (off switch + progress ring) shown below the titlebar while
+/// the main window is in translucent click-through mode. On hover it shows the floating OSC instead.
 final class TranslucentControlPanel: NSPanel {
-  private let slider: NSSlider
   private let toggle: NSButton
   private let progressRing = TranslucentProgressRing()
   private var miniContent: TranslucentPanelBackground!
@@ -4072,14 +4105,8 @@ final class TranslucentControlPanel: NSPanel {
   private weak var embeddedOSC: OSCFloatingView?
   private(set) var isExpanded = false
 
-  /// Collapsed: a circle holding the off switch and progress ring. Expanded: a capsule that adds the
-  /// opacity slider to the circle's right.
+  /// Collapsed: a circle holding the off switch and progress ring. Expanded: just the floating OSC.
   private static let miniSize = NSSize(width: 28, height: 28)
-  private static let stripSize = NSSize(width: 110, height: 28)
-  /// When expanded, the OSC sits this much higher than the strip, so the strip fits inside the OSC
-  /// instead of covering its top border line. The panel is moved up by the same amount so the strip
-  /// (and the off switch in it) stays exactly where it was.
-  static let oscRise: CGFloat = 2
 
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
@@ -4097,10 +4124,6 @@ final class TranslucentControlPanel: NSPanel {
     toggle.imagePosition = .imageOnly
     toggle.bezelStyle = .smallSquare
     toggle.toolTip = "Turn off translucent click-through mode"
-    slider = NSSlider(value: 0.6, minValue: MainWindowController.minTranslucentOpacity, maxValue: 1,
-                      target: controller, action: #selector(MainWindowController.opacitySliderChanged(_:)))
-    slider.controlSize = .small
-    slider.isContinuous = true
 
     let size = TranslucentControlPanel.miniSize
     super.init(contentRect: NSRect(origin: .zero, size: size),
@@ -4137,9 +4160,8 @@ final class TranslucentControlPanel: NSPanel {
     background.layer?.cornerRadius = size.height / 2
     background.layer?.masksToBounds = true
 
-    // The ring fills the collapsed circle with the off switch centered inside it, and both stay in
-    // the same place when the strip widens to show the slider to their right.
-    [progressRing, toggle, slider].forEach {
+    // The ring fills the circle with the off switch centered inside it.
+    [progressRing, toggle].forEach {
       $0.translatesAutoresizingMaskIntoConstraints = false
       background.addSubview($0)
       $0.centerYAnchor.constraint(equalTo: background.centerYAnchor).isActive = true
@@ -4150,35 +4172,24 @@ final class TranslucentControlPanel: NSPanel {
     toggle.centerXAnchor.constraint(equalTo: progressRing.centerXAnchor).isActive = true
     toggle.widthAnchor.constraint(equalToConstant: 20).isActive = true
     toggle.heightAnchor.constraint(equalToConstant: 20).isActive = true
-    slider.leadingAnchor.constraint(equalTo: progressRing.trailingAnchor, constant: 2).isActive = true
-    slider.widthAnchor.constraint(equalToConstant: 70).isActive = true
-    slider.isHidden = true
     contentView = background
   }
 
-  /// Grows the panel into the full floating OSC. The off switch stays exactly where it was,
-  /// in the empty top center of the OSC, and the opacity slider is revealed next to it.
+  /// Replaces the round button with the floating OSC, at the same width it has in the window, so it
+  /// looks exactly like the original. Its top edge is where the round button's was.
   func expand(osc: OSCFloatingView) {
     guard !isExpanded else { return }
     isExpanded = true
     embeddedOSC = osc
-    slider.isHidden = false
+    // Read before embedding: the OSC shrinks below its normal 460pt in narrow windows.
+    let width = osc.frame.width >= 200 ? osc.frame.width : 460
     osc.onEmbeddedMouseDown = { [weak expandedContent] event in
       expandedContent?.mouseDown(with: event)
     }
     contentView = expandedContent
     osc.embed(in: expandedContent)
     expandedContent.layoutSubtreeIfNeeded()
-    let miniSize = TranslucentControlPanel.miniSize
-    let stripSize = TranslucentControlPanel.stripSize
-    let size = NSSize(width: 460, height: max(osc.fittingSize.height, stripSize.height + Self.oscRise))
-    setContentSize(size)
-    miniContent.removeFromSuperview()
-    miniContent.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
-    // Left edge where the collapsed panel's was, so the off switch doesn't move.
-    miniContent.frame = NSRect(x: (size.width - miniSize.width) / 2, y: size.height - stripSize.height - Self.oscRise,
-                               width: stripSize.width, height: stripSize.height)
-    expandedContent.addSubview(miniContent)
+    setContentSize(NSSize(width: width, height: osc.fittingSize.height))
   }
 
   func collapse() {
@@ -4186,16 +4197,8 @@ final class TranslucentControlPanel: NSPanel {
     isExpanded = false
     embeddedOSC?.onEmbeddedMouseDown = nil
     embeddedOSC = nil
-    slider.isHidden = true
-    miniContent.removeFromSuperview()
-    miniContent.autoresizingMask = [.width, .height]
     contentView = miniContent
     setContentSize(TranslucentControlPanel.miniSize)
-  }
-
-  func sync(opacity: Double, isOn: Bool) {
-    slider.doubleValue = opacity
-    slider.isEnabled = isOn
   }
 
   /// - Parameter progress: How much of the video has played, from 0 to 1.
