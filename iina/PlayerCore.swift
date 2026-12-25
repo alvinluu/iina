@@ -2069,7 +2069,7 @@ class PlayerCore: NSObject {
 
     // The player must be active to be able to save the watch later configuration.
     if info.state.active {
-      log("Write watch later config")
+      log("Write watch later config", level: .verbose)
       mpv.command(.writeWatchLaterConfig, level: .verbose)
     }
     if let url = info.currentURL {

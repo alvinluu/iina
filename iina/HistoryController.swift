@@ -74,10 +74,11 @@ class HistoryController: NSObject {
   private func save() {
     do {
       try $history.withLock { history in
-        log("Saving \(history.count) playback history entries")
+        // Verbose, as this happens every second during playback.
+        log("Saving \(history.count) playback history entries", level: .verbose)
         let data = try NSKeyedArchiver.archivedData(withRootObject: history, requiringSecureCoding: true)
         try data.write(to: plistURL, options: [.atomic])
-        log("Saved \(history.count) playback history entries")
+        log("Saved \(history.count) playback history entries", level: .verbose)
       }
       NotificationCenter.default.post(Notification(name: .iinaHistoryUpdated))
     } catch {

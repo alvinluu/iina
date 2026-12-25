@@ -1844,7 +1844,18 @@ class MPVController: NSObject {
   }
 }
 
+/// Replacement for `glFenceSync` that creates nothing.
+///
+/// mpv (0.41) creates a fence for every frame it renders and only deletes them in its own swap
+/// function, which is never called when using the render API, so every fence leaked (about 270 bytes
+/// per frame, gigabytes after days of playback). mpv ignores a `NULL` fence, and as nothing ever
+/// waits on these fences, not creating them does not change rendering.
+private let noFenceSync: @convention(c) (GLenum, GLbitfield) -> OpaquePointer? = { _, _ in nil }
+
 fileprivate func mpvGetOpenGLFunc(_ ctx: UnsafeMutableRawPointer?, _ name: UnsafePointer<Int8>?) -> UnsafeMutableRawPointer? {
+  if let name, strcmp(name, "glFenceSync") == 0 {
+    return unsafeBitCast(noFenceSync, to: UnsafeMutableRawPointer.self)
+  }
   let symbolName: CFString = CFStringCreateWithCString(kCFAllocatorDefault, name, kCFStringEncodingASCII);
   guard let addr = CFBundleGetFunctionPointerForName(CFBundleGetBundleWithIdentifier(CFStringCreateCopy(kCFAllocatorDefault, "com.apple.opengl" as CFString)), symbolName) else {
     Logger.fatal("Cannot get OpenGL function pointer!")

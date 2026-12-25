@@ -434,7 +434,11 @@ class LogWindowController: NSWindowController, NSMenuDelegate, NSToolbarDelegate
 
     if !toFlush.isEmpty {
       checkIfAtBottom()
-      logs.append(contentsOf: toFlush)
+      // Assign once, as each change to logs updates the table.
+      var updated = logs
+      updated.append(contentsOf: toFlush)
+      Logger.trim(&updated)
+      logs = updated
       if following {
         scrollToBottom()
       }

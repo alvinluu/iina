@@ -42,7 +42,19 @@ class Logger: NSObject {
     }
   }
 
+  /// Log messages waiting to be shown in the log window.
   @Atomic static var buffer: [Logger.Log] = []
+
+  /// The most log messages to keep in memory. The log file, when enabled, has all of them.
+  static let maxLogsInMemory = 5000
+
+  /// Drop the oldest messages once there are noticeably more than `maxLogsInMemory`.
+  ///
+  /// Trimming in batches avoids shifting the whole array for every message.
+  static func trim(_ logs: inout [Logger.Log]) {
+    guard logs.count > maxLogsInMemory + maxLogsInMemory / 5 else { return }
+    logs.removeFirst(logs.count - maxLogsInMemory)
+  }
 
   class Subsystem: RawRepresentable {
     let rawValue: String
@@ -283,6 +295,7 @@ class Logger: NSObject {
 
     $buffer.withLock {
       $0.append(log)
+      trim(&$0)
     }
     Task { @MainActor in
       NotificationCenter.default.post(name: .iinaLogAppended, object: nil)
