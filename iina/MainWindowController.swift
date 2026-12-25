@@ -929,6 +929,7 @@ class MainWindowController: PlayerWindowController {
       .bottom: videoViewContainer.bottomAnchor.constraint(equalTo: videoView.bottomAnchor)
     ]
     layoutSides.forEach { videoViewConstraints[$0]?.isActive = true }
+    addVideoProgressLine()
   }
 
   func updateVideoViewConstraints(_ constraints: [NSLayoutConstraint.Attribute: CGFloat]) {
@@ -1513,6 +1514,7 @@ class MainWindowController: PlayerWindowController {
   /// - Parameter sender: The control sending the message; can be `nil`.
   override func showWindow(_ sender: Any?) {
     guard let window else { return }
+    startProgressTimer()
     log("Showing window at \(window.frame)")
     let origin = window.frame.origin
     super.showWindow(sender)
@@ -1579,6 +1581,8 @@ class MainWindowController: PlayerWindowController {
     // window that's actually current.
     guard notification.object as? NSWindow === window else { return }
     setTranslucentMode(false)
+    progressTimer?.invalidate()
+    progressTimer = nil
     shouldApplyInitialWindowSize = true
     // Close PIP
     if pipStatus == .inPIP {
@@ -2123,6 +2127,9 @@ class MainWindowController: PlayerWindowController {
   /// (confirmed above to require only ONE prior full-screen-adjacent transition on the SAME window)
   /// never has a chance to occur for any window this feature creates.
   private var windowedModeWindow: NSWindow?
+  /// The frame of the screen detached full screen was entered on. Drift is corrected back to this,
+  /// not to whatever screen the drifted window is on now, which may be a different monitor.
+  private var detachedFullScreenFrame: NSRect?
   /// Remembers the OSC position before it was temporarily forced to `.bottom` (only set if it was
   /// `.top`), so it can be restored on exit -- `.top` OSC lives inside titleBarView, which isn't
   /// moved into the full-screen window at all.
@@ -2141,6 +2148,8 @@ class MainWindowController: PlayerWindowController {
     windowWillEnterFullScreen(Notification(name: .iinaLegacyFullScreen))
 
     let screen = mainWindow.screen ?? NSScreen.main!
+    detachedFullScreenFrame = screen.frame
+    log("Entering detached full screen on \(screen.localizedName) at \(screen.frame)")
     let fullScreenWindow = FullScreenWindow(screen: screen)
     fullScreenWindow.delegate = self
 
@@ -2257,6 +2266,7 @@ class MainWindowController: PlayerWindowController {
     // (still-current, about-to-be-discarded) full-screen window's contentView.
     self.window = newWindow
     windowedModeWindow = nil
+    detachedFullScreenFrame = nil
 
     videoViewContainer.removeFromSuperview()
     targetView.addSubview(videoViewContainer, positioned: .below, relativeTo: nil)
@@ -2362,7 +2372,9 @@ class MainWindowController: PlayerWindowController {
   /// would for one of our own, giving this a reliable hook to snap straight back.
   private func correctDetachedFullScreenFrameIfNeeded() {
     guard windowedModeWindow != nil, let window else { return }
-    let expected = window.screen?.frame ?? NSScreen.main?.frame ?? window.frame
+    // The screen full screen started on, unless it has since been disconnected.
+    let original = detachedFullScreenFrame.flatMap { frame in NSScreen.screens.contains { $0.frame == frame } ? frame : nil }
+    let expected = original ?? window.screen?.frame ?? NSScreen.main?.frame ?? window.frame
     if window.frame != expected {
       log("Detached full screen window frame drifted to \(window.frame), correcting back to \(expected)", level: .warning)
       window.setFrame(expected, display: true)
@@ -3227,8 +3239,11 @@ class MainWindowController: PlayerWindowController {
   private(set) var isTranslucentMode = false
   private var isTranslucentPanelHovered = false
   private var translucentPanel: TranslucentControlPanel?
-  /// Keeps the panel's progress ring moving: `syncUITimer` stops while the OSC is hidden.
-  private var translucentProgressTimer: Timer?
+  /// Keeps the progress line (and the translucent panel's ring) moving: `syncUITimer` stops while
+  /// the OSC is hidden. Runs while the window is open.
+  private var progressTimer: Timer?
+  /// Thin line along the bottom of the video showing how much has played.
+  private let videoProgressLine = VideoProgressLine()
   private static let oscOpacitySliderWidth: CGFloat = 70
   /// Space between the translucent toggle and the rest of the toolbar buttons.
   private static let oscOpacityGroupGap: CGFloat = 16
@@ -3444,7 +3459,9 @@ class MainWindowController: PlayerWindowController {
   override func updatePlayTime(withDuration duration: Bool, andProgressBar: Bool) {
     super.updatePlayTime(withDuration: duration, andProgressBar: andProgressBar)
     syncPIPPlaybackState()
-    translucentPanel?.setProgress((player.info.videoPosition / player.info.videoDuration) ?? 0)
+    let progress = (player.info.videoPosition / player.info.videoDuration) ?? 0
+    translucentPanel?.setProgress(progress)
+    videoProgressLine.setProgress(progress)
 
     if osdAnimationState == .shown, let osdLastMessage = self.osdLastMessage {
       let message: OSDMessage
@@ -3971,6 +3988,36 @@ extension MainWindowController: PIPViewControllerDelegate {
 // MARK: - Translucent click-through mode
 
 extension MainWindowController {
+  /// Places the progress line along the bottom of the video container, above the video. Called each
+  /// time the video view is (re)added, since that puts the video view on top.
+  func addVideoProgressLine() {
+    videoProgressLine.removeFromSuperview()
+    videoViewContainer.addSubview(videoProgressLine, positioned: .above, relativeTo: videoView)
+    videoProgressLine.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      videoProgressLine.leadingAnchor.constraint(equalTo: videoViewContainer.leadingAnchor),
+      videoProgressLine.trailingAnchor.constraint(equalTo: videoViewContainer.trailingAnchor),
+      videoProgressLine.bottomAnchor.constraint(equalTo: videoViewContainer.bottomAnchor),
+      videoProgressLine.heightAnchor.constraint(equalToConstant: VideoProgressLine.height)
+    ])
+  }
+
+  func startProgressTimer() {
+    guard progressTimer == nil else { return }
+    let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+      guard let self else {
+        timer.invalidate()
+        return
+      }
+      // Seeking while paused still updates the line and ring, through playbackRestarted.
+      if player.info.state != .paused {
+        player.syncUI(.time)
+      }
+    }
+    timer.tolerance = 0.2
+    progressTimer = timer
+  }
+
   @objc func toggleTranslucentMode() {
     setTranslucentMode(!isTranslucentMode)
   }
@@ -4010,21 +4057,7 @@ extension MainWindowController {
       repositionTranslucentPanel()
       panel.orderFront(nil)
       player.syncUI(.time)
-      let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
-        guard let self else {
-          timer.invalidate()
-          return
-        }
-        // Seeking while paused still updates the ring, through playbackRestarted.
-        if player.info.state != .paused {
-          player.syncUI(.time)
-        }
-      }
-      timer.tolerance = 0.2
-      translucentProgressTimer = timer
     } else {
-      translucentProgressTimer?.invalidate()
-      translucentProgressTimer = nil
       window.alphaValue = 1
       window.ignoresMouseEvents = false
       if let panel = translucentPanel {
@@ -4205,6 +4238,34 @@ final class TranslucentControlPanel: NSPanel {
   func setProgress(_ progress: Double) {
     // A duration of 0 (some streams) divides out to infinity or NaN.
     progressRing.progress = progress.isFinite ? min(1, max(0, progress)) : 0
+  }
+}
+
+/// Thin line along the bottom of the video showing how much has played. Display only: clicks and
+/// drags pass through to the video below it.
+final class VideoProgressLine: NSView {
+  static let height: CGFloat = 2
+
+  private var progress: Double = 0
+
+  /// - Parameter progress: How much of the video has played, from 0 to 1.
+  func setProgress(_ progress: Double) {
+    // A duration of 0 (some streams) divides out to infinity or NaN.
+    let progress = progress.isFinite ? min(1, max(0, progress)) : 0
+    // Skip redraws for changes too small to see (under a point on a 2000pt-wide window).
+    guard abs(progress - self.progress) >= 0.0005 else { return }
+    self.progress = progress
+    needsDisplay = true
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  override func draw(_ dirtyRect: NSRect) {
+    NSColor.white.withAlphaComponent(0.2).setFill()
+    bounds.fill()
+    guard progress > 0 else { return }
+    OSCToggleToolbarButton.onColor.setFill()
+    NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width * CGFloat(progress), height: bounds.height).fill()
   }
 }
 
