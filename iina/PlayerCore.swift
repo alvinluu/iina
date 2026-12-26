@@ -2265,6 +2265,7 @@ class PlayerCore: NSObject {
     log("File loaded")
 
     info.state = .loaded
+    MemoryPruner.shared.discardPreviousFileCache(of: self)
 
     // Must force drawing to cover the case where this player was previously used to play a video
     // and is now playing an audio file without an album cover and without using music mode.

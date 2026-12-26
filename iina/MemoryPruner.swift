@@ -104,6 +104,29 @@ class MemoryPruner {
     }
   }
 
+  // MARK: - New file
+
+  /// Frees the previous file's cached data that mpv is still holding when a new file loads.
+  ///
+  /// mpv (0.41) does not free the packets of a closed file. It keeps them, data included, in a pool
+  /// to be reused, and only empties the pool when the demuxer cache size is reduced. So reduce it by
+  /// a negligible amount, which leaves the new file's cache alone, then put it back.
+  /// - Important: Must be called as soon as the file is loaded. A local file refills the cache within
+  ///     about a second, and the memory is reclaimed far less well after that.
+  func discardPreviousFileCache(of player: PlayerCore) {
+    let option = MPVOption.Demuxer.demuxerMaxBytes
+    let configured = player.mpv.getInt(option)
+    let reduced = configured - 1024
+    guard reduced > 0 else { return }
+    player.mpv.setInt(option, reduced, level: .verbose)
+    // mpv must see the reduced size before it is restored, or it won't notice a change.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak player] in
+      // Leave the size alone if something else, such as the footprint watcher, has changed it.
+      guard let player, player.info.state.active, player.mpv.getInt(option) == reduced else { return }
+      player.mpv.setInt(option, configured, level: .verbose)
+    }
+  }
+
   // MARK: - Helpers
 
   /// Clears the in-RAM caches (thumbnails and transient lookup dictionaries) of every player. All
