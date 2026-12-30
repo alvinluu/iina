@@ -1107,9 +1107,14 @@ extension Timer {
 }
 
 extension NSEvent {
+  /// Whether the event is located in any of the given views.
+  ///
+  /// Views in a different window than the event are ignored, as `locationInWindow` means nothing to them. In detached full
+  /// screen the title bar stays behind in the hidden windowed mode window.
   func inAnyOf(_ views: [NSView?]) -> Bool {
     return views.compactMap{ $0 }.contains { view in
-      view.isMousePoint(view.convert(locationInWindow, from: nil), in: view.bounds)
+      if let window, view.window !== window { return false }
+      return view.isMousePoint(view.convert(locationInWindow, from: nil), in: view.bounds)
     }
   }
 }

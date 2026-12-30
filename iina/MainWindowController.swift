@@ -1712,6 +1712,9 @@ class MainWindowController: PlayerWindowController {
       blackOutOtherMonitors()
     }
     fadeableViews.update()
+    // The timer is stopped if the mouse was over the OSC or title bar. Restart it, or the OSC stays
+    // visible until the mouse moves.
+    updateTimer()
 
     if player.info.state == .paused {
       if Preference.bool(for: .playWhenEnteringFullScreen) {
